@@ -103,6 +103,22 @@ export const BlogList: React.FC<BlogListProps> = ({ adSenseConfig, lang: propLan
         </p>
       </div>
 
+      <a
+        href="https://s.shopee.tw/7VIL4qlFDU"
+        target="_blank"
+        rel="sponsored noopener noreferrer"
+        className="flex flex-wrap items-center justify-between gap-3 mb-6 rounded-2xl px-5 py-4"
+        style={{ background: 'linear-gradient(110deg, #8c2615, #ad391e)', color: '#fff' }}
+      >
+        <span className="flex flex-col gap-1">
+          <small>{lang === 'en' ? 'Ad · Affiliate link' : lang === 'ja' ? '広告｜アフィリエイトリンク' : '廣告｜蝦皮分潤'}</small>
+          <strong className="text-xl">{lang === 'en' ? 'Shopee Finds' : lang === 'ja' ? 'Shopee のおすすめ' : '蝦皮好物推薦'}</strong>
+        </span>
+        <span className="rounded-full px-4 py-2 font-bold" style={{ background: '#fff', color: '#8c2615' }}>
+          {lang === 'en' ? 'View on Shopee' : lang === 'ja' ? 'Shopee で見る' : '到蝦皮看看'}
+        </span>
+      </a>
+
       {/* Controls: Search & Category Filter */}
       <div className="flex flex-col lg:flex-row items-center justify-between gap-3 mb-3">
         {/* Category Pills */}
