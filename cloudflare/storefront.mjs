@@ -23,7 +23,8 @@ export default {
       const paymentBindingsReady = Boolean(env.NEWEBPAY_MERCHANT_ID?.trim()) &&
         bytes.encode(env.NEWEBPAY_HASH_KEY?.trim() || '').length === 32 &&
         bytes.encode(env.NEWEBPAY_HASH_IV?.trim() || '').length === 16;
-      const firestoreCredentialPresent = Boolean(env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim());
+      const binding = env.FIREBASE_SERVICE_ACCOUNT_JSON;
+      const firestoreCredentialPresent = typeof binding === 'string' ? Boolean(binding.trim()) : Boolean(binding);
       return Response.json({ service: 'goddog', runtime: 'cloudflare-workers', paymentBindingsReady, firestoreCredentialPresent }, {
         headers: { 'Cache-Control': 'no-store' },
       });
