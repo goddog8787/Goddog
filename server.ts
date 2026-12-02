@@ -2787,8 +2787,12 @@ app.get('/api/payment/inventory-status', async (_req, res) => {
       transaction.delete(probe);
     });
     res.json({ ready: true });
-  } catch {
-    res.status(503).json({ ready: false });
+  } catch (error) {
+    // Worker errors carry fixed diagnostic codes, without credential or provider response data.
+    const reason = process.env.GODDOG_RUNTIME === 'worker'
+      ? (error as { readinessReason?: string })?.readinessReason || 'connection_failed'
+      : undefined;
+    res.status(503).json({ ready: false, reason });
   }
 });
 

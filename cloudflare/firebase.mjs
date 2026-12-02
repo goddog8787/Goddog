@@ -8,22 +8,49 @@ const emulator = process.env.FIRESTORE_EMULATOR_HOST;
 const origin = emulator ? `http://${emulator}` : 'https://firestore.googleapis.com';
 let cachedToken;
 
+function readinessError(reason) {
+  return Object.assign(new Error('Firestore connection failed'), { readinessReason: reason });
+}
+
+function readServiceAccount(secret) {
+  if (!secret) throw readinessError('credential_missing');
+  let account;
+  try {
+    account = JSON.parse(secret.trim());
+    if (typeof account === 'string') account = JSON.parse(account);
+  } catch {
+    throw readinessError('credential_invalid_json');
+  }
+  if (account?.type !== 'service_account' || typeof account.client_email !== 'string' ||
+      !account.client_email || typeof account.private_key !== 'string' || !account.private_key) {
+    throw readinessError('credential_missing_fields');
+  }
+  return account;
+}
+
 async function accessToken() {
   if (emulator) return 'owner';
   if (cachedToken && cachedToken.expires > Date.now() + 60000) return cachedToken.value;
-  const secret = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
-  if (!secret) throw new Error('Missing Firestore service credential');
-  const account = JSON.parse(secret);
+  const account = readServiceAccount(process.env.FIREBASE_SERVICE_ACCOUNT_JSON);
   const endpoint = 'https://oauth2.googleapis.com/token';
   const now = Math.floor(Date.now() / 1000);
   const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url');
   const claims = { iss: account.client_email, scope: 'https://www.googleapis.com/auth/datastore', aud: endpoint, iat: now, exp: now + 3600 };
   const unsigned = encode({ alg: 'RS256', typ: 'JWT' }) + '.' + encode(claims);
-  const signature = createSign('RSA-SHA256').update(unsigned).sign(account.private_key, 'base64url');
+  let signature;
+  try {
+    const pem = account.private_key.replaceAll('\\n', '\n');
+    signature = createSign('RSA-SHA256').update(unsigned).sign(pem, 'base64url');
+  } catch {
+    throw readinessError('credential_unreadable_private_key');
+  }
   const res = await fetch(endpoint, { method: 'POST', body: new URLSearchParams({
     grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion: unsigned + '.' + signature,
   }) });
-  if (!res.ok) throw new Error('Firestore service authentication failed');
+  if (!res.ok) {
+    const error = await res.json().catch(() => ({}));
+    throw readinessError(error.error === 'invalid_grant' ? 'google_rejected_signature_or_account' : 'google_token_exchange_failed');
+  }
   const token = await res.json();
   cachedToken = { value: token.access_token, expires: Date.now() + token.expires_in * 1000 };
   return cachedToken.value;
@@ -50,7 +77,17 @@ async function call(method, body) {
     body: JSON.stringify(body),
   });
   const data = await res.json();
-  if (!res.ok) throw Object.assign(new Error('Firestore ' + method + ' failed'), { code: data?.error?.status });
+  if (!res.ok) {
+    const code = data?.error?.status;
+    const reasons = {
+      PERMISSION_DENIED: 'firestore_permission_denied', NOT_FOUND: 'firestore_database_not_found',
+      FAILED_PRECONDITION: 'firestore_precondition', INVALID_ARGUMENT: 'firestore_invalid_request',
+      UNAUTHENTICATED: 'firestore_unauthenticated', RESOURCE_EXHAUSTED: 'firestore_quota',
+    };
+    const disabled = data?.error?.details?.some(detail => detail.reason === 'SERVICE_DISABLED');
+    const reason = disabled ? 'firestore_api_disabled' : reasons[code] || 'firestore_request_failed';
+    throw Object.assign(readinessError(reason), { code });
+  }
   return data;
 }
 
