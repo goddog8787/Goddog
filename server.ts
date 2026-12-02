@@ -2731,7 +2731,10 @@ Respond ONLY with valid JSON.`,
 // -------------------------------------------------------------
 function readPaymentSecret(name: 'NEWEBPAY_HASH_KEY' | 'NEWEBPAY_HASH_IV') {
   const mountedPath = process.env[`${name}_FILE`]?.trim();
-  if (!mountedPath) return (process.env[name] || '').trim();
+  if (!mountedPath) {
+    const cloudflareName = name === 'NEWEBPAY_HASH_KEY' ? 'HashKey' : 'HashIV';
+    return process.env[name]?.trim() || process.env[cloudflareName]?.trim() || '';
+  }
   try {
     return fs.readFileSync(mountedPath, 'utf8').trim();
   } catch {
