@@ -52,5 +52,20 @@
         "StoreState"
       ]
     }
-  ]
+  ],
+  "previews": {
+    "vars": {
+      "NEWEBPAY_ENV": "sandbox",
+      "PAYMENT_API_ORIGIN": "https://payment-preview.invalid",
+      "STOREFRONT_ORIGIN": "https://storefront-preview.invalid"
+    },
+    "durable_objects": {
+      "bindings": [
+        {
+          "name": "STORE_STATE",
+          "class_name": "StoreState"
+        }
+      ]
+    }
+  }
 }
