@@ -1,0 +1,14 @@
+{
+  "name": "goddog",
+  "main": "cloudflare/storefront.mjs",
+  "compatibility_date": "2026-11-01",
+  "keep_vars": true,
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": [
+      "/worker-health"
+    ]
+  }
+}
