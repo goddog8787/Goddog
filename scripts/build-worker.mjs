@@ -22,6 +22,7 @@ await build({
     'workerPublicConfig': JSON.stringify(JSON.parse(readFileSync('firebase-applet-config.json','utf8')), (key, value) => (
       ['', 'apiKey', 'appId', 'projectId', 'authDomain', 'storageBucket', 'firestoreDatabaseId', 'messagingSenderId', 'measurementId', 'oAuthClientId', 'recaptchaSiteKey'].includes(key) ? value : undefined
     )),
+    'process.env.RENDER_GIT_COMMIT': JSON.stringify(process.env.WORKERS_CI_COMMIT_SHA || ''),
     'process.env.GODDOG_RUNTIME': '"worker"',
     'process.env.NODE_ENV': '"production"',
   },

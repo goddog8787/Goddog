@@ -5,7 +5,11 @@
   "workers_dev": true,
   "routes": [
     {
-      "pattern": "goddog.space/worker-health",
+      "pattern": "goddog.space/*",
+      "zone_name": "goddog.space"
+    },
+    {
+      "pattern": "www.goddog.space/*",
       "zone_name": "goddog.space"
     }
   ],

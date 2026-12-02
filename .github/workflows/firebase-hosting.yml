@@ -41,7 +41,7 @@ jobs:
       - name: Build Project
         env:
           VITE_FIREBASE_API_KEY: ${{ secrets.VITE_FIREBASE_API_KEY }}
-          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL }}
+          VITE_API_BASE_URL: https://goddog.babe0615.workers.dev
           VITE_FIREBASE_PROJECT_ID: goddog-shop
           VITE_FIREBASE_APP_ID: 1:470116154074:web:6b5fe2382911d3fc3ec3e3
           VITE_FIREBASE_DATABASE_ID: ai-studio-printcore3d-e440897e-fa15-4ea7-94c2-6c136dcf17c4
@@ -54,11 +54,11 @@ jobs:
           path: dist/
           if-no-files-found: error
 
-      - name: Wait for the matching Render backend
+      - name: Wait for the matching Cloudflare Worker
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         env:
           RELEASE_SHA: ${{ github.sha }}
-          STOREFRONT_API: ${{ vars.VITE_API_BASE_URL || 'https://goddog.onrender.com' }}
+          STOREFRONT_API: https://goddog.babe0615.workers.dev
         run: |
           export RELEASE_REVISIONS="$RELEASE_SHA"
           release_tree=$(git rev-parse "$RELEASE_SHA^{tree}")
@@ -78,20 +78,21 @@ jobs:
             try {
               const health = await read('/api/health');
               if (revisions.has(health.revision)) {
-                const [payment, inventory, handler] = await Promise.all([
+                const [payment, inventory, domain, handler] = await Promise.all([
                   read('/api/payment/config-status'),
                   read('/api/payment/inventory-status'),
+                  fetch('https://goddog.space/worker-health', { signal: AbortSignal.timeout(12000) }).then(r => r.json()),
                   fetch('https://goddog.space/__/auth/handler', { signal: AbortSignal.timeout(12000) }),
                 ]);
                 ready = payment.configured === true && payment.sandbox === false && inventory.ready === true &&
-                  handler.ok && (await handler.text()).includes('fireauth');
+                  domain.runtime === 'cloudflare-workers' && handler.ok && (await handler.text()).includes('fireauth');
               }
             } catch {
-              // Render may still be building or starting the release.
+              // Workers Builds and hostname changes may still be propagating.
             }
             if (!ready) await new Promise(resolve => setTimeout(resolve, 10000));
           } while (!ready && Date.now() < deadline);
-          if (!ready) throw new Error('Matching Render release, payment, inventory, or Firebase Auth is unavailable');
+          if (!ready) throw new Error('Matching Cloudflare release, payment, inventory, or Firebase Auth is unavailable');
           JS
 
       - name: Deploy Firestore rules and Firebase Hosting
