@@ -2,6 +2,10 @@
   "name": "goddog",
   "main": "cloudflare/storefront.mjs",
   "compatibility_date": "2026-11-01",
+  "workers_dev": true,
+  "routes": [
+    { "pattern": "goddog.space/worker-health", "zone_name": "goddog.space" }
+  ],
   "keep_vars": true,
   "assets": {
     "directory": "./dist",
