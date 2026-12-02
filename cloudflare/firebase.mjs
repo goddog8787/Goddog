@@ -1,5 +1,6 @@
 // Workers connect to the same named database as the Node deployment through Firestore v1.
 import { createSign } from 'node:crypto';
+import { env } from 'cloudflare:workers';
 
 const project = workerPublicConfig.projectId;
 const database = workerPublicConfig.firestoreDatabaseId;
@@ -14,12 +15,32 @@ function readinessError(reason) {
 
 function readServiceAccount(secret) {
   if (!secret) throw readinessError('credential_missing');
-  let account;
-  try {
-    account = JSON.parse(secret.trim());
-    if (typeof account === 'string') account = JSON.parse(account);
-  } catch {
-    throw readinessError('credential_invalid_json');
+  let account = secret;
+  for (let level = 0; typeof account === 'string' && level < 2; level++) {
+    const text = account.trim();
+    try {
+      account = JSON.parse(text);
+    } catch {
+      // Some text views render the PEM's escaped newlines as actual line breaks.
+      // Only normalize formatting; the key bytes must remain exactly as supplied.
+      const normalized = text
+        .replace(/[“”]/g, '"')
+        .replace(/([{,]\s*)([a-z][a-z_0-9]*)(\s*:)/g, '$1"$2"$3')
+        .replace(/-----BEGIN PRIVATE KEY-----[\s\S]*?-----END PRIVATE KEY-----[\r\n]*/g,
+          pem => pem.replace(/\r\n|[\r\n]/g, '\\n'));
+      try {
+        account = JSON.parse(normalized);
+      } catch {
+        if (text.includes('-----BEGIN PRIVATE KEY-----') && !text.includes('-----END PRIVATE KEY-----')) {
+          throw readinessError('credential_private_key_incomplete');
+        }
+        if (text.startsWith('{') && !text.endsWith('}')) throw readinessError('credential_document_incomplete');
+        if (!text.includes('private_key') || !text.includes('client_email')) {
+          throw readinessError('credential_document_unrecognized');
+        }
+        throw readinessError('credential_invalid_json');
+      }
+    }
   }
   if (account?.type !== 'service_account' || typeof account.client_email !== 'string' ||
       !account.client_email || typeof account.private_key !== 'string' || !account.private_key) {
@@ -31,7 +52,7 @@ function readServiceAccount(secret) {
 async function accessToken() {
   if (emulator) return 'owner';
   if (cachedToken && cachedToken.expires > Date.now() + 60000) return cachedToken.value;
-  const account = readServiceAccount(process.env.FIREBASE_SERVICE_ACCOUNT_JSON);
+  const account = readServiceAccount(env.FIREBASE_SERVICE_ACCOUNT_JSON);
   const endpoint = 'https://oauth2.googleapis.com/token';
   const now = Math.floor(Date.now() / 1000);
   const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url');
