@@ -1,10 +1,13 @@
 {
   "name": "goddog",
-  "main": "cloudflare/storefront.mjs",
+  "main": "build/worker.mjs",
   "compatibility_date": "2026-11-01",
   "workers_dev": true,
   "routes": [
-    { "pattern": "goddog.space/worker-health", "zone_name": "goddog.space" }
+    {
+      "pattern": "goddog.space/worker-health",
+      "zone_name": "goddog.space"
+    }
   ],
   "keep_vars": true,
   "assets": {
@@ -12,7 +15,42 @@
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
     "run_worker_first": [
-      "/worker-health"
+      "/worker-health",
+      "/api",
+      "/api/*",
+      "/__/*",
+      "/catalog_snapshot.json",
+      "/",
+      "/.well-known/apple-developer-merchantid-domain-association*",
+      "/apple-developer-merchantid-domain-association*"
     ]
-  }
+  },
+  "compatibility_flags": [
+    "nodejs_compat"
+  ],
+  "vars": {
+    "NEWEBPAY_ENV": "production",
+    "PAYMENT_API_ORIGIN": "https://goddog.babe0615.workers.dev",
+    "STOREFRONT_ORIGIN": "https://goddog.space"
+  },
+  "no_bundle": true,
+  "build": {
+    "command": "node scripts/build-worker.mjs"
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "STORE_STATE",
+        "class_name": "StoreState"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1-store-state",
+      "new_sqlite_classes": [
+        "StoreState"
+      ]
+    }
+  ]
 }

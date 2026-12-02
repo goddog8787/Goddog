@@ -12,3 +12,5 @@ coverage/
 *.key
 firebase-applet-config.json
 !firebase-applet-config.example.json
+.wrangler/
+.dev.vars*

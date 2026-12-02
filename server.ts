@@ -1,9 +1,8 @@
+import { recordStore, requestDatabase } from './src/server/runtimeStore';
 import express from 'express';
 import { DEFAULT_GEMINI_CHAT_MODEL, SUPPORTED_AI_MODELS } from './src/types';
 import { getSubscriptionTerms } from './src/data/subscriptionTerms.ts';
-import { initializeApp as initializeAdminApp } from 'firebase-admin/app';
-import { getAuth as getAdminAuth } from 'firebase-admin/auth';
-import { getFirestore as getAdminFirestore } from 'firebase-admin/firestore';
+import { tokenVerifier, inventoryDatabase } from './src/server/firebaseServices';
 import { InventoryConflict, loadCheckout, parseInventoryLines, rememberCheckout, settleCheckout } from './src/server/checkoutInventory';
 import path from 'path';
 import fs from 'fs';
@@ -70,6 +69,7 @@ const parsedPort = Number(cliPort || resolvedEnvPort);
 const PORT = Number.isFinite(parsedPort) && parsedPort > 0 ? parsedPort : 3000;
 const HOST = resolveCliArg('--host') || process.env.HOST || '0.0.0.0';
 
+declare const workerPublicConfig: Record<string, string>;
 const firebaseConfigPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
 
 // Firebase's OAuth helper reads Hosting's public web configuration on this origin.
@@ -79,7 +79,7 @@ app.all('/__/firebase/init.json', (req, res) => {
   }
   try {
     const { apiKey, projectId, appId, authDomain, storageBucket, messagingSenderId, measurementId } =
-      JSON.parse(fs.readFileSync(firebaseConfigPath, 'utf8'));
+      process.env.GODDOG_RUNTIME === 'worker' ? workerPublicConfig : JSON.parse(fs.readFileSync(firebaseConfigPath, 'utf8'));
     if (typeof apiKey === 'string' && apiKey && projectId) {
       return res.set('Cache-Control', 'public, max-age=300').json({
         apiKey, projectId, appId, authDomain, storageBucket, messagingSenderId, measurementId,
@@ -150,12 +150,6 @@ app.use((_req, res, next) => {
   next();
 });
 
-const adminApp = initializeAdminApp({
-  projectId: process.env.VITE_FIREBASE_PROJECT_ID || 'goddog-shop',
-}, 'shop-api');
-const tokenVerifier = getAdminAuth(adminApp);
-const inventoryDatabase = getAdminFirestore(adminApp, process.env.VITE_FIREBASE_DATABASE_ID || 'ai-studio-printcore3d-e440897e-fa15-4ea7-94c2-6c136dcf17c4');
-
 const requireUser: express.RequestHandler = async (req, res, next) => {
   const token = req.header('Authorization')?.match(/^Bearer (.+)$/i)?.[1];
   if (token) {
@@ -179,6 +173,12 @@ const requireAdmin: express.RequestHandler = (_req, res, next) => {
   res.sendStatus(403);
 };
 
+app.get('/catalog_snapshot.json', (_req, res, next) => {
+  const snapshot = shopSettings.get('catalogSnapshot');
+  if (snapshot) return res.json(snapshot);
+  next();
+});
+
 // Health check endpoint
 app.get('/api/health', (_req, res) => {
   res.json({ status: 'ok', timestamp: new Date().toISOString(), revision: process.env.RENDER_GIT_COMMIT || undefined });
@@ -187,8 +187,8 @@ app.get('/api/health', (_req, res) => {
 // Secure Server-Side Firebase Config endpoint (Key Isolation)
 app.get('/api/firebase/config', (_req, res) => {
   try {
-    if (fs.existsSync(firebaseConfigPath)) {
-      const config = JSON.parse(fs.readFileSync(firebaseConfigPath, 'utf8'));
+    if (process.env.GODDOG_RUNTIME === 'worker' || fs.existsSync(firebaseConfigPath)) {
+      const config = process.env.GODDOG_RUNTIME === 'worker' ? workerPublicConfig : JSON.parse(fs.readFileSync(firebaseConfigPath, 'utf8'));
       return res.json({ success: true, config });
     }
   } catch (e) {
@@ -306,6 +306,7 @@ app.get('/api/applepay/verify-status', (_req, res) => {
 });
 
 // Persisted Official AI Config (Gemini quota for all customers)
+const shopSettings = recordStore<any>('settings');
 const AI_CONFIG_FILE = path.join(process.cwd(), '.server_ai_config.json');
 
 function loadPersistedOwnerApiKey(): string {
@@ -324,6 +325,7 @@ function loadPersistedOwnerApiKey(): string {
 }
 
 function savePersistedOwnerApiKey(key: string): boolean {
+  if (requestDatabase.getStore()) { shopSettings.set('geminiKey', key.trim()); return true; }
   try {
     fs.writeFileSync(
       AI_CONFIG_FILE,
@@ -353,8 +355,12 @@ let totalCustomerQueriesServed: number = 0;
 let aiClient: GoogleGenAI | null = null;
 let lastUsedApiKey: string = '';
 
+function persistedGeminiKey(): string {
+  return requestDatabase.getStore() ? shopSettings.get('geminiKey') || '' : runtimeCustomApiKey;
+}
+
 function configuredGeminiKey() {
-  return process.env.GEMINI_API_KEY?.trim() || runtimeCustomApiKey || process.env.GOOGLE_API_KEY?.trim() || '';
+  return process.env.GEMINI_API_KEY?.trim() || persistedGeminiKey() || process.env.GOOGLE_API_KEY?.trim() || '';
 }
 
 function getAIClient(customApiKey?: string): GoogleGenAI | null {
@@ -902,6 +908,7 @@ const ALL_MARKET_PRODUCTS_TS_FILE = path.resolve(process.cwd(), 'src', 'data', '
 
 app.get('/api/catalog/sync', (_req, res) => {
   try {
+    if (requestDatabase.getStore()) return res.json({ success: true, delta: shopSettings.get('catalogDelta') ?? null });
     if (fs.existsSync(CATALOG_DELTA_FILE)) {
       const raw = fs.readFileSync(CATALOG_DELTA_FILE, 'utf8');
       const delta = JSON.parse(raw);
@@ -916,7 +923,7 @@ app.get('/api/catalog/sync', (_req, res) => {
 app.post('/api/catalog/sync', requireUser, requireAdmin, (req, res) => {
   try {
     const dir = path.dirname(CATALOG_DELTA_FILE);
-    if (!fs.existsSync(dir)) {
+    if (!requestDatabase.getStore() && !fs.existsSync(dir)) {
       fs.mkdirSync(dir, { recursive: true });
     }
 
@@ -942,6 +949,11 @@ app.post('/api/catalog/sync', requireUser, requireAdmin, (req, res) => {
       updatedAt: typeof incomingDelta?.updatedAt === 'number' ? incomingDelta.updatedAt : Date.now(),
     };
 
+    if (requestDatabase.getStore()) {
+      shopSettings.set('catalogDelta', payload);
+      if (incomingFullProducts?.length) shopSettings.set('catalogSnapshot', { updatedAt: payload.updatedAt, products: incomingFullProducts, delta: payload });
+      return res.json({ success: true, updatedAt: payload.updatedAt, codeUpdated: false });
+    }
     fs.writeFileSync(CATALOG_DELTA_FILE, JSON.stringify(payload, null, 2), 'utf8');
 
     // Directly rewrite /src/data/allMarketProducts.ts (internal website code) so edits become permanent source defaults
@@ -1195,7 +1207,7 @@ const authorizeGeminiProbe: express.RequestHandler = (req, res, next) => {
 
 app.get('/api/ai/status', authorizeGeminiProbe, async (req, res) => {
   const hasEnvKey = !!(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim());
-  const hasRuntimeKey = !!(runtimeCustomApiKey && runtimeCustomApiKey.trim());
+  const hasRuntimeKey = Boolean(persistedGeminiKey());
   const isConnected = hasEnvKey || hasRuntimeKey;
   const probeModel = typeof req.query.probe === 'string' ? req.query.probe.trim() : '';
 
@@ -1243,7 +1255,7 @@ app.get('/api/ai/status', authorizeGeminiProbe, async (req, res) => {
 
 app.get('/api/ai/admin-config', requireUser, requireAdmin, (_req, res) => {
   const hasEnv = !!(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim());
-  const hasRuntime = !!(runtimeCustomApiKey && runtimeCustomApiKey.trim());
+  const hasRuntime = Boolean(persistedGeminiKey());
   const activeKey = configuredGeminiKey();
   const maskedKey = activeKey ? '已由伺服器環境變數安全載入' : '';
 
@@ -2836,7 +2848,7 @@ function verifiedTradePayload(body: Record<string, unknown>) {
   if (!result || result.MerchantID !== NEWEBPAY_MERCHANT_ID || !result.MerchantOrderNo) return null;
   if (payment.Status === 'SUCCESS') {
     const amount = Number(result.Amt);
-    const pending = pendingPaymentsStore[result.MerchantOrderNo];
+    const pending = pendingPaymentsStore.get(result.MerchantOrderNo);
     if (!result.TradeNo || !Number.isSafeInteger(amount) || amount <= 0 || (pending && amount !== pending.amount)) return null;
   }
   return payment;
@@ -2889,8 +2901,8 @@ interface VerifiedPaidOrder {
   rawResult?: any;
 }
 
-const pendingPaymentsStore: Record<string, PendingPaymentRecord> = {};
-const verifiedPaidOrdersStore: Record<string, VerifiedPaidOrder> = {};
+const pendingPaymentsStore = recordStore<PendingPaymentRecord>('pendingPaymentsStore');
+const verifiedPaidOrdersStore = recordStore<VerifiedPaidOrder>('verifiedPaidOrdersStore');
 
 // =============================================================
 // 藍新金流：一般訂單結帳 (MPG 幕前一次性交易)
@@ -3011,7 +3023,7 @@ app.post('/api/payment/checkout', requirePaymentConfig, async (req, res) => {
     const TradeSha = createNewebpayShaEncrypt(TradeInfo, NEWEBPAY_HASH_KEY, NEWEBPAY_HASH_IV);
     if (lines) await rememberCheckout(inventoryDatabase, orderId, Number(amount), lines, reservationExpires);
 
-    pendingPaymentsStore[orderId] = {
+    pendingPaymentsStore.set(orderId, {
       orderId,
       amount: Number(amount),
       email: email || '',
@@ -3021,7 +3033,7 @@ app.post('/api/payment/checkout', requirePaymentConfig, async (req, res) => {
       createdAt: checkoutAt,
       userId: typeof userId === 'string' ? userId : '',
       customerName: typeof customerName === 'string' ? customerName : '',
-    };
+    });
 
     res.json({
       success: true,
@@ -3043,7 +3055,7 @@ app.post('/api/payment/checkout', requirePaymentConfig, async (req, res) => {
 
 app.get('/api/payment/session-handoff', requireUser, (req, res) => {
   const orderId = String(req.query.orderId || '').trim();
-  const pending = orderId ? pendingPaymentsStore[orderId] : undefined;
+  const pending = orderId ? pendingPaymentsStore.get(orderId) : undefined;
   if (!pending || pending.userId !== res.locals.user.uid) {
     return res.json({ success: false });
   }
@@ -3407,27 +3419,24 @@ app.post('/api/payment/return', requirePaymentConfig, async (req, res) => {
       await settleCheckout(inventoryDatabase, merchantOrderNo, Number(amt), {
         tradeNo, payTime: payTime || new Date().toISOString(), paymentType: result.PaymentType || 'CREDIT',
       });
-      verifiedPaidOrdersStore[merchantOrderNo] = {
+      verifiedPaidOrdersStore.set(merchantOrderNo, {
         orderId: merchantOrderNo,
         isVerifiedByNewebPay: true,
         tradeNo,
         status: 'paid',
-        amt: Number(amt) || pendingPaymentsStore[merchantOrderNo]?.amount || 0,
+        amt: Number(amt) || pendingPaymentsStore.get(merchantOrderNo)?.amount || 0,
         payTime: payTime,
         paymentType: paymentType,
         authCode: result.Auth || '',
         verifiedAt: new Date().toISOString(),
         rawResult: result
-      };
+      });
 
-      if (pendingPaymentsStore[merchantOrderNo]) {
-        pendingPaymentsStore[merchantOrderNo].status = 'paid';
-        pendingPaymentsStore[merchantOrderNo].tradeNo = tradeNo;
-        pendingPaymentsStore[merchantOrderNo].payTime = payTime;
-      }
+      const pending = pendingPaymentsStore.get(merchantOrderNo);
+      if (pending) pendingPaymentsStore.set(merchantOrderNo, { ...pending, status: 'paid', tradeNo, payTime });
 
       // 導回前端並帶有正式藍新金流授權資訊
-      if (pendingPaymentsStore[merchantOrderNo]?.vipPlanId) {
+      if (pendingPaymentsStore.get(merchantOrderNo)?.vipPlanId) {
         return res.redirect(303, `${clientBackUrl}/?vip_success=true&orderId=${encodeURIComponent(merchantOrderNo)}`);
       }
       const returnUrl = `${clientBackUrl}/?payment_verified=true&orderId=${encodeURIComponent(merchantOrderNo)}&tradeNo=${encodeURIComponent(tradeNo || '')}&amt=${encodeURIComponent(amt || '')}`;
@@ -3445,7 +3454,7 @@ app.post('/api/payment/return', requirePaymentConfig, async (req, res) => {
 // 支援 GET 存取 /api/payment/return
 app.get('/api/payment/return', (req, res) => {
   const orderId = req.query.orderId as string;
-  if (orderId && verifiedPaidOrdersStore[orderId]?.isVerifiedByNewebPay) {
+  if (orderId && verifiedPaidOrdersStore.get(orderId)?.isVerifiedByNewebPay) {
     return res.redirect(`${clientBackUrl}/?payment_verified=true&orderId=${encodeURIComponent(orderId)}`);
   }
   return res.redirect(`${clientBackUrl}/?payment_verified=false&orderId=${encodeURIComponent(orderId || '')}`);
@@ -3469,23 +3478,21 @@ app.post(['/api/payment/notify', '/api/newebpay/notify'], requirePaymentConfig, 
       await settleCheckout(inventoryDatabase, merchantOrderNo, Number(amt), {
         tradeNo, payTime: payTime || new Date().toISOString(), paymentType: result.PaymentType || 'CREDIT',
       });
-      verifiedPaidOrdersStore[merchantOrderNo] = {
+      verifiedPaidOrdersStore.set(merchantOrderNo, {
         orderId: merchantOrderNo,
         isVerifiedByNewebPay: true,
         tradeNo,
         status: 'paid',
-        amt: Number(amt) || pendingPaymentsStore[merchantOrderNo]?.amount || 0,
+        amt: Number(amt) || pendingPaymentsStore.get(merchantOrderNo)?.amount || 0,
         payTime: payTime || new Date().toISOString(),
         paymentType: result.PaymentType || 'CREDIT',
         authCode: result.Auth || '',
         verifiedAt: new Date().toISOString(),
         rawResult: result
-      };
+      });
 
-      if (pendingPaymentsStore[merchantOrderNo]) {
-        pendingPaymentsStore[merchantOrderNo].status = 'paid';
-        pendingPaymentsStore[merchantOrderNo].tradeNo = tradeNo;
-      }
+      const pending = pendingPaymentsStore.get(merchantOrderNo);
+      if (pending) pendingPaymentsStore.set(merchantOrderNo, { ...pending, status: 'paid', tradeNo, payTime });
       return res.status(200).send('1|OK');
     }
 
@@ -3516,13 +3523,13 @@ app.get('/api/payment/verify-status', requirePaymentConfig, async (req, res) => 
         order: { orderId, amt: saved.amount, status: 'paid', ...saved.paid, isVerifiedByNewebPay: true },
       });
     }
-    const cached = verifiedPaidOrdersStore[orderId];
+    const cached = verifiedPaidOrdersStore.get(orderId);
     if (cached?.isVerifiedByNewebPay) {
       const { rawResult: _rawResult, authCode: _authCode, ...order } = cached;
       return res.json({ success: true, isPaid: true, order, source: 'newebpay_webhook_verified' });
     }
 
-    const amt = saved?.amount?.toString() || pendingPaymentsStore[orderId]?.amount?.toString() || amtQuery || '0';
+    const amt = saved?.amount?.toString() || pendingPaymentsStore.get(orderId)?.amount?.toString() || amtQuery || '0';
     if (!/^[a-zA-Z0-9_-]{1,120}$/.test(orderId) || !/^\d{1,10}$/.test(amt) || Number(amt) < 1) {
       return res.status(400).json({ success: false, isPaid: false, message: '訂單編號或金額無效。' });
     }
@@ -3573,7 +3580,7 @@ app.get('/api/payment/verify-status', requirePaymentConfig, async (req, res) => 
         await settleCheckout(inventoryDatabase, orderId, verifiedRecord.amt, {
           tradeNo: verifiedRecord.tradeNo, payTime: verifiedRecord.payTime, paymentType: verifiedRecord.paymentType,
         });
-        verifiedPaidOrdersStore[orderId] = verifiedRecord;
+        verifiedPaidOrdersStore.set(orderId, verifiedRecord);
 
         const { rawResult: _rawResult, authCode: _authCode, ...order } = verifiedRecord;
         return res.json({
@@ -3612,7 +3619,7 @@ app.get('/api/payment/verify-status', requirePaymentConfig, async (req, res) => 
 app.get('/api/payment/verified-orders', requireUser, requireAdmin, (req, res) => {
   res.json({
     success: true,
-    orders: Object.values(verifiedPaidOrdersStore)
+    orders: verifiedPaidOrdersStore.values()
   });
 });
 
@@ -3625,8 +3632,8 @@ app.get('/api/payment/verify-paid-order', requireUser, (req, res) => {
     return res.status(400).json({ verified: false, message: '缺少訂單單號' });
   }
 
-  const pending = pendingPaymentsStore[orderId];
-  const paidOrder = verifiedPaidOrdersStore[orderId];
+  const pending = pendingPaymentsStore.get(orderId);
+  const paidOrder = verifiedPaidOrdersStore.get(orderId);
   const plan = getSubscriptionTerms(pending?.vipPlanId);
   if (plan && pending.userId === res.locals.user.uid && paidOrder?.isVerifiedByNewebPay && paidOrder.amt === plan.price) {
     return res.json({
@@ -4534,7 +4541,7 @@ app.get('/api/logistics/track/:trackingNumber', (req, res) => {
   }
 
   // 查找是否屬於真實入帳訂單紀錄
-  const matchedOrder = Object.values(verifiedPaidOrdersStore).find(
+  const matchedOrder = verifiedPaidOrdersStore.values().find(
     (o: any) =>
       o.tradeNo === rawCode ||
       o.orderId === rawCode ||
@@ -4642,11 +4649,11 @@ app.post('/api/payment/vip-checkout', requirePaymentConfig, requireUser, (req, r
     const Version = NEWEBPAY_VERSION;
     const actionUrl = NEWEBPAY_URL;
     const orderId = `VIP${crypto.randomBytes(10).toString('hex')}`;
-    pendingPaymentsStore[orderId] = {
+    pendingPaymentsStore.set(orderId, {
       orderId, amount: plan.price, email: res.locals.user.email || '', desc: String(planName || planId),
       paymentMethod: 'credit_card', status: 'pending', createdAt: Date.now(),
       userId: res.locals.user.uid, vipPlanId: planId,
-    };
+    });
 
     const tradeInfoObj: Record<string, any> = {
       MerchantID,
@@ -4702,6 +4709,8 @@ app.post('/api/payment/vip-checkout', requirePaymentConfig, requireUser, (req, r
 app.all(['/api', '/api/*'], (req, res) => {
   res.status(404).json({ error: 'API endpoint not found', path: req.path });
 });
+
+export { app };
 
 let activeHttpServer: any = null;
 let activeViteServer: any = null;
@@ -4840,24 +4849,26 @@ async function gracefulShutdown(signal: string) {
   }
 }
 
-// Graceful process handlers
-process.on('unhandledRejection', (reason) => {
-  console.error('[神狗勾 Server] Unhandled Rejection:', reason);
-});
-process.on('uncaughtException', (err: any) => {
-  console.error('[神狗勾 Server] Uncaught Exception:', err);
-  if (err?.code === 'EADDRINUSE') {
-    process.exit(1);
-  }
-});
-process.on('SIGTERM', () => {
-  void gracefulShutdown('SIGTERM');
-});
-process.on('SIGINT', () => {
-  void gracefulShutdown('SIGINT');
-});
+if (process.env.GODDOG_RUNTIME !== 'worker') {
+  // Graceful process handlers
+  process.on('unhandledRejection', (reason) => {
+    console.error('[神狗勾 Server] Unhandled Rejection:', reason);
+  });
+  process.on('uncaughtException', (err: any) => {
+    console.error('[神狗勾 Server] Uncaught Exception:', err);
+    if (err?.code === 'EADDRINUSE') {
+      process.exit(1);
+    }
+  });
+  process.on('SIGTERM', () => {
+    void gracefulShutdown('SIGTERM');
+  });
+  process.on('SIGINT', () => {
+    void gracefulShutdown('SIGINT');
+  });
 
-startServer().catch((err) => {
-  console.error('[神狗勾 Server] Startup failed:', err);
-  process.exit(1);
-});
+  startServer().catch((err) => {
+    console.error('[神狗勾 Server] Startup failed:', err);
+    process.exit(1);
+  });
+}
