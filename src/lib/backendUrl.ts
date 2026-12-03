@@ -1,4 +1,4 @@
-const PRODUCTION_STORE_API = 'https://goddog.onrender.com';
+const PRODUCTION_STORE_API = 'https://goddog.babe0615.workers.dev';
 
 export function isStaticHostingEnv(): boolean {
   if (typeof window === 'undefined') return false;
@@ -34,7 +34,7 @@ export function getStoreApiBase(): string {
 export function getBackendApiBase(): string {
   const configured = configuredApiBase();
   if (configured) return configured;
-  if (typeof window !== 'undefined' && (window.location.hostname === 'goddog.space' || isAiStudioPreviewEnv())) return '';
+  if (isAiStudioPreviewEnv()) return '';
   return getStoreApiBase();
 }
 
