@@ -18,7 +18,12 @@ export class StoreState extends DurableObject {
 
 export default {
   async fetch(request, env) {
-    if (new URL(request.url).pathname === '/worker-health' && request.method === 'GET') {
+    const url = new URL(request.url);
+    if (url.hostname === 'www.goddog.space') {
+      url.hostname = 'goddog.space';
+      return Response.redirect(url.href, request.method === 'GET' || request.method === 'HEAD' ? 301 : 308);
+    }
+    if (url.pathname === '/worker-health' && request.method === 'GET') {
       const bytes = new TextEncoder();
       const paymentBindingsReady = Boolean(env.NEWEBPAY_MERCHANT_ID?.trim()) &&
         bytes.encode(env.NEWEBPAY_HASH_KEY?.trim() || '').length === 32 &&
@@ -29,7 +34,7 @@ export default {
         headers: { 'Cache-Control': 'no-store' },
       });
     }
-    const { pathname } = new URL(request.url);
+    const { pathname } = url;
     if ((pathname === '/' && request.method === 'POST') ||
         /^\/(?:\.well-known\/)?apple-developer-merchantid-domain-association(?:\.txt)?$/.test(pathname) ||
         pathname === '/api' || pathname.startsWith('/api/') || pathname.startsWith('/__/')) {

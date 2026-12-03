@@ -5,12 +5,12 @@
   "workers_dev": true,
   "routes": [
     {
-      "pattern": "goddog.space/*",
-      "zone_name": "goddog.space"
+      "pattern": "goddog.space",
+      "custom_domain": true
     },
     {
-      "pattern": "www.goddog.space/*",
-      "zone_name": "goddog.space"
+      "pattern": "www.goddog.space",
+      "custom_domain": true
     }
   ],
   "keep_vars": true,
@@ -18,16 +18,7 @@
     "directory": "./dist",
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
-    "run_worker_first": [
-      "/worker-health",
-      "/api",
-      "/api/*",
-      "/__/*",
-      "/catalog_snapshot.json",
-      "/",
-      "/.well-known/apple-developer-merchantid-domain-association*",
-      "/apple-developer-merchantid-domain-association*"
-    ]
+    "run_worker_first": true
   },
   "compatibility_flags": [
     "nodejs_compat"
